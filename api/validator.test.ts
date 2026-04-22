@@ -1,0 +1,730 @@
+import { describe, it, expect } from "vitest";
+import * as fc from "fast-check";
+import { validate } from "./validator.js";
+
+// Feature: notification-service, Property 2: Only "email" and "sms" are valid type values
+describe("Validator — Property 2: type field validation", () => {
+  /**
+   * Validates: Requirements 2.1
+   *
+   * For any string that is NOT "email" or "sms", validate() must produce
+   * a FieldError with field === "type".
+   */
+  it("produces a type field error for any string that is not 'email' or 'sms'", () => {
+    fc.assert(
+      fc.property(
+        fc.string().filter((s) => s !== "email" && s !== "sms"),
+        (invalidType) => {
+          const result = validate({
+            type: invalidType,
+            to: "user@example.com",
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const typeErrors = result.errors.filter((e) => e.field === "type");
+            expect(typeErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.1
+   *
+   * "email" and "sms" must never produce a "type" field error.
+   * Companion fields are set to valid values to avoid unrelated errors.
+   */
+  it("never produces a type field error for 'email'", () => {
+    const result = validate({
+      type: "email",
+      to: "user@example.com",
+      message: "hello",
+    });
+
+    if (!result.valid) {
+      const typeErrors = result.errors.filter((e) => e.field === "type");
+      expect(typeErrors).toHaveLength(0);
+    }
+  });
+
+  it("never produces a type field error for 'sms'", () => {
+    const result = validate({
+      type: "sms",
+      to: "+15551234567",
+      message: "hello",
+    });
+
+    if (!result.valid) {
+      const typeErrors = result.errors.filter((e) => e.field === "type");
+      expect(typeErrors).toHaveLength(0);
+    }
+  });
+
+  /**
+   * Validates: Requirements 2.1
+   *
+   * Property-based confirmation: for both valid type values, across arbitrary
+   * companion fields, a "type" field error is never present.
+   */
+  it("never produces a type field error when type is 'email' or 'sms'", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom("email" as const, "sms" as const),
+        (validType) => {
+          // Use valid companion fields so the only possible errors come from type
+          const to = validType === "email" ? "user@example.com" : "+15551234567";
+          const result = validate({ type: validType, to, message: "hello" });
+
+          if (!result.valid) {
+            const typeErrors = result.errors.filter((e) => e.field === "type");
+            expect(typeErrors).toHaveLength(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+});
+
+// Feature: notification-service, Property 3: Email address validation is enforced for type=email
+describe("Validator — Property 3: Email address validation is enforced for type=email", () => {
+  /**
+   * Validates: Requirements 2.2
+   *
+   * For any string that does NOT match the email format (local-part@domain.tld),
+   * validate() must produce a FieldError with field === "to" when type is "email".
+   */
+  it("produces a 'to' field error for strings without '@' when type=email", () => {
+    fc.assert(
+      fc.property(
+        // Strings that contain no "@" character at all
+        fc.string().filter((s) => !s.includes("@")),
+        (invalidTo) => {
+          const result = validate({
+            type: "email",
+            to: invalidTo,
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.2
+   *
+   * Strings with "@" but no "." in the domain part (e.g. "user@domain") must
+   * also produce a "to" field error when type=email.
+   */
+  it("produces a 'to' field error for strings with '@' but no dot in domain when type=email", () => {
+    fc.assert(
+      fc.property(
+        // local part: non-empty, no "@" or whitespace
+        fc.stringMatching(/^[^\s@]+$/),
+        // domain part: non-empty, no "@", whitespace, or "."
+        fc.stringMatching(/^[^\s@.]+$/),
+        (local, domain) => {
+          const invalidTo = `${local}@${domain}`;
+          const result = validate({
+            type: "email",
+            to: invalidTo,
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.2
+   *
+   * Valid email addresses generated by fc.emailAddress() must NOT produce a
+   * "to" field error when type=email.
+   */
+  it("never produces a 'to' field error for valid email addresses when type=email", () => {
+    fc.assert(
+      fc.property(
+        fc.emailAddress(),
+        (validEmail) => {
+          const result = validate({
+            type: "email",
+            to: validEmail,
+            message: "hello",
+          });
+
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors).toHaveLength(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+});
+
+// Feature: notification-service, Property 4: E.164 phone number validation is enforced for type=sms
+describe("Validator — Property 4: E.164 phone number validation is enforced for type=sms", () => {
+  /**
+   * Validates: Requirements 2.3
+   *
+   * For any string that does NOT match E.164 format (^\+[1-9]\d{1,14}$),
+   * validate() must produce a FieldError with field === "to" when type is "sms".
+   */
+  it("produces a 'to' field error for strings without a leading '+' when type=sms", () => {
+    fc.assert(
+      fc.property(
+        // Strings that do not start with "+"
+        fc.string().filter((s) => !s.startsWith("+")),
+        (invalidTo) => {
+          const result = validate({
+            type: "sms",
+            to: invalidTo,
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  it("produces a 'to' field error for strings starting with '+0' when type=sms", () => {
+    fc.assert(
+      fc.property(
+        // Strings starting with "+0" — E.164 requires first digit to be 1-9
+        fc.stringMatching(/^\+0\d*$/),
+        (invalidTo) => {
+          const result = validate({
+            type: "sms",
+            to: invalidTo,
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  it("produces a 'to' field error for strings that are too short (fewer than 3 chars total) when type=sms", () => {
+    fc.assert(
+      fc.property(
+        // E.164 requires \+[1-9]\d{1,14} so minimum valid length is 3 chars: "+11"
+        // Generate "+X" (2 chars) — always invalid because it has zero trailing digits
+        fc.constantFrom("1", "2", "3", "4", "5", "6", "7", "8", "9").map(
+          (d) => `+${d}`
+        ),
+        (invalidTo) => {
+          const result = validate({
+            type: "sms",
+            to: invalidTo,
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  it("produces a 'to' field error for strings that are too long (more than 16 chars total) when type=sms", () => {
+    fc.assert(
+      fc.property(
+        // E.164 max is "+[1-9]\d{14}" = 16 chars total; 15+ trailing digits makes it invalid
+        // Generate: "+" + non-zero digit + 15-29 digits = 17-31 chars total
+        fc.stringMatching(/^\+[1-9]\d{15,29}$/),
+        (invalidTo) => {
+          const result = validate({
+            type: "sms",
+            to: invalidTo,
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.3
+   *
+   * Valid E.164 numbers — "+" followed by a non-zero digit followed by 1–14 digits —
+   * must NOT produce a "to" field error when type=sms.
+   */
+  it("never produces a 'to' field error for valid E.164 phone numbers when type=sms", () => {
+    fc.assert(
+      fc.property(
+        // Generate valid E.164: "+" + non-zero digit + 1-14 digits = 3-16 chars total
+        fc.stringMatching(/^\+[1-9]\d{1,14}$/),
+        (validPhone) => {
+          const result = validate({
+            type: "sms",
+            to: validPhone,
+            message: "hello",
+          });
+
+          if (!result.valid) {
+            const toErrors = result.errors.filter((e) => e.field === "to");
+            expect(toErrors).toHaveLength(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+});
+
+// Feature: notification-service, Property 5: Message length invariant
+describe("Validator — Property 5: Message length invariant", () => {
+  /**
+   * Validates: Requirements 2.4
+   *
+   * Strings of length 1–500 must NEVER produce a "message" field error.
+   */
+  it("never produces a message field error for strings of length 1–500", () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 500 }),
+        (validMessage) => {
+          const result = validate({
+            type: "email",
+            to: "user@example.com",
+            message: validMessage,
+          });
+
+          if (!result.valid) {
+            const messageErrors = result.errors.filter((e) => e.field === "message");
+            expect(messageErrors).toHaveLength(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.4
+   *
+   * An empty string must produce a "message" field error.
+   */
+  it("produces a message field error for an empty string", () => {
+    const result = validate({
+      type: "email",
+      to: "user@example.com",
+      message: "",
+    });
+
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      const messageErrors = result.errors.filter((e) => e.field === "message");
+      expect(messageErrors.length).toBeGreaterThan(0);
+    }
+  });
+
+  /**
+   * Validates: Requirements 2.4
+   *
+   * Strings of length 501 or more must ALWAYS produce a "message" field error.
+   */
+  it("produces a message field error for strings of length 501 or more", () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 501 }),
+        (tooLongMessage) => {
+          const result = validate({
+            type: "email",
+            to: "user@example.com",
+            message: tooLongMessage,
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const messageErrors = result.errors.filter((e) => e.field === "message");
+            expect(messageErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+});
+
+// Feature: notification-service, Property 6: shouldFail is optional and must be boolean when present
+describe("Validator — Property 6: shouldFail is optional and must be boolean when present", () => {
+  /**
+   * Validates: Requirements 2.8
+   *
+   * When shouldFail is absent (omitted entirely), validate() must NOT produce
+   * a FieldError with field === "shouldFail".
+   */
+  it("never produces a shouldFail field error when shouldFail is absent", () => {
+    const result = validate({
+      type: "email",
+      to: "user@example.com",
+      message: "hello",
+    });
+
+    if (!result.valid) {
+      const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+      expect(shouldFailErrors).toHaveLength(0);
+    }
+  });
+
+  /**
+   * Validates: Requirements 2.5, 2.8
+   *
+   * When shouldFail is true or false, validate() must NOT produce
+   * a FieldError with field === "shouldFail".
+   */
+  it("never produces a shouldFail field error when shouldFail is true", () => {
+    const result = validate({
+      type: "email",
+      to: "user@example.com",
+      message: "hello",
+      shouldFail: true,
+    });
+
+    if (!result.valid) {
+      const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+      expect(shouldFailErrors).toHaveLength(0);
+    }
+  });
+
+  it("never produces a shouldFail field error when shouldFail is false", () => {
+    const result = validate({
+      type: "email",
+      to: "user@example.com",
+      message: "hello",
+      shouldFail: false,
+    });
+
+    if (!result.valid) {
+      const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+      expect(shouldFailErrors).toHaveLength(0);
+    }
+  });
+
+  /**
+   * Validates: Requirements 2.5
+   *
+   * For any non-boolean, non-undefined value supplied as shouldFail,
+   * validate() must produce a FieldError with field === "shouldFail".
+   */
+  it("produces a shouldFail field error for any non-boolean shouldFail value", () => {
+    fc.assert(
+      fc.property(
+        fc.anything().filter((v) => typeof v !== "boolean" && v !== undefined),
+        (invalidShouldFail) => {
+          const result = validate({
+            type: "email",
+            to: "user@example.com",
+            message: "hello",
+            shouldFail: invalidShouldFail as boolean,
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+            expect(shouldFailErrors.length).toBeGreaterThan(0);
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+});
+
+// Feature: notification-service, Property 7: All validation errors are collected and returned together
+describe("Validator — Property 7: All validation errors are collected and returned together", () => {
+  /**
+   * Validates: Requirements 2.6
+   *
+   * When all three required fields are invalid simultaneously, validate() must
+   * return exactly 3 field errors in a single result — one per invalid field.
+   *
+   * Strategy: supply an invalid type (not "email"/"sms"), a missing `to` (null),
+   * and an empty message. Each of these deterministically produces exactly one
+   * FieldError, so the total must be exactly 3.
+   */
+  it("returns exactly 3 errors when type, to, and message are all invalid", () => {
+    fc.assert(
+      fc.property(
+        // Any string that is not a valid type
+        fc.string().filter((s) => s !== "email" && s !== "sms"),
+        // Any string that is empty (triggers message error)
+        fc.constant(""),
+        (invalidType, emptyMessage) => {
+          const result = validate({
+            type: invalidType,
+            to: null,       // always produces a "to is required" error
+            message: emptyMessage, // always produces a "message must not be empty" error
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            expect(result.errors).toHaveLength(3);
+            const fields = result.errors.map((e) => e.field);
+            expect(fields).toContain("type");
+            expect(fields).toContain("to");
+            expect(fields).toContain("message");
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.6
+   *
+   * When type and message are invalid but `to` is absent (undefined), validate()
+   * must return exactly 2 field errors — one for "type" and one for "to".
+   * (message is valid here to isolate the two-error case)
+   */
+  it("returns exactly 2 errors when type is invalid and to is missing", () => {
+    fc.assert(
+      fc.property(
+        fc.string().filter((s) => s !== "email" && s !== "sms"),
+        (invalidType) => {
+          const result = validate({
+            type: invalidType,
+            // `to` is omitted — always produces a "to is required" error
+            message: "hello",
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            expect(result.errors).toHaveLength(2);
+            const fields = result.errors.map((e) => e.field);
+            expect(fields).toContain("type");
+            expect(fields).toContain("to");
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.6
+   *
+   * When all four fields are invalid (type, to, message, shouldFail), validate()
+   * must return exactly 4 field errors in a single result.
+   *
+   * Strategy: invalid type string, null `to`, empty message, non-boolean shouldFail.
+   */
+  it("returns exactly 4 errors when type, to, message, and shouldFail are all invalid", () => {
+    fc.assert(
+      fc.property(
+        fc.string().filter((s) => s !== "email" && s !== "sms"),
+        fc.anything().filter((v) => typeof v !== "boolean" && v !== undefined),
+        (invalidType, invalidShouldFail) => {
+          const result = validate({
+            type: invalidType,
+            to: null,
+            message: "",
+            shouldFail: invalidShouldFail as boolean,
+          });
+
+          expect(result.valid).toBe(false);
+          if (!result.valid) {
+            expect(result.errors).toHaveLength(4);
+            const fields = result.errors.map((e) => e.field);
+            expect(fields).toContain("type");
+            expect(fields).toContain("to");
+            expect(fields).toContain("message");
+            expect(fields).toContain("shouldFail");
+          }
+        }
+      ),
+      { numRuns: 100 }
+    );
+  });
+
+  /**
+   * Validates: Requirements 2.6
+   *
+   * Errors are returned in a single response object — validate() is called once
+   * and all errors are present in that one result, not spread across multiple calls.
+   */
+  it("returns all errors in a single ValidationResult object, not across multiple calls", () => {
+    const result = validate({
+      type: "invalid-type",
+      to: null,
+      message: "",
+    });
+
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      // All errors must be in the single result.errors array
+      expect(Array.isArray(result.errors)).toBe(true);
+      expect(result.errors.length).toBe(3);
+    }
+  });
+});
+
+// Feature: notification-service — Unit tests for exact error shapes and edge cases (Task 2.7)
+describe("Validator — Unit tests: exact error shapes for known invalid inputs", () => {
+  // Req 2.1: missing type
+  it("returns exact error shape when type is missing", () => {
+    const result = validate({ to: "user@example.com", message: "hello" });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "type", message: "type is required" });
+    }
+  });
+
+  // Req 2.2: invalid email
+  it("returns exact error shape when email address is invalid", () => {
+    const result = validate({ type: "email", to: "not-an-email", message: "hello" });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "to", message: "to must be a valid email address" });
+    }
+  });
+
+  // Req 2.3: invalid E.164
+  it("returns exact error shape when phone number is not E.164", () => {
+    const result = validate({ type: "sms", to: "5551234567", message: "hello" });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "to", message: "to must be a valid E.164 phone number" });
+    }
+  });
+
+  // Req 2.4: empty message
+  it("returns exact error shape when message is empty", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "" });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "message", message: "message must not be empty" });
+    }
+  });
+
+  // Req 2.4: 501-char message
+  it("returns exact error shape when message is 501 characters", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "a".repeat(501) });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "message", message: "message must not exceed 500 characters" });
+    }
+  });
+
+  // Req 2.5: non-boolean shouldFail
+  it("returns exact error shape when shouldFail is a string", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "hello", shouldFail: "yes" as unknown as boolean });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "shouldFail", message: "shouldFail must be a boolean" });
+    }
+  });
+
+  it("returns exact error shape when shouldFail is a number", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "hello", shouldFail: 1 as unknown as boolean });
+    expect(result.valid).toBe(false);
+    if (!result.valid) {
+      expect(result.errors).toContainEqual({ field: "shouldFail", message: "shouldFail must be a boolean" });
+    }
+  });
+});
+
+describe("Validator — Unit tests: edge cases", () => {
+  // Req 2.4: exactly 500-char message is valid
+  it("accepts a message of exactly 500 characters", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "a".repeat(500) });
+    expect(result.valid).toBe(true);
+  });
+
+  // Req 2.8: shouldFail absent — no error
+  it("does not produce a shouldFail error when shouldFail is absent", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "hello" });
+    // shouldFail is absent — must not produce a shouldFail error
+    if (!result.valid) {
+      const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+      expect(shouldFailErrors).toHaveLength(0);
+    }
+  });
+
+  // Req 2.5 + 2.8: shouldFail=false — no error
+  it("does not produce a shouldFail error when shouldFail is false", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "hello", shouldFail: false });
+    if (!result.valid) {
+      const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+      expect(shouldFailErrors).toHaveLength(0);
+    }
+  });
+
+  // Req 2.5 + 2.8: shouldFail=true — no error
+  it("does not produce a shouldFail error when shouldFail is true", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "hello", shouldFail: true });
+    if (!result.valid) {
+      const shouldFailErrors = result.errors.filter((e) => e.field === "shouldFail");
+      expect(shouldFailErrors).toHaveLength(0);
+    }
+  });
+});
+
+describe("Validator — Unit tests: fully valid requests return { valid: true }", () => {
+  // Req 2.1 + 2.2 + 2.4 + 2.8: valid email request
+  it("returns { valid: true } for a fully valid email request", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "Hello, world!" });
+    expect(result).toEqual({ valid: true });
+  });
+
+  // Req 2.1 + 2.3 + 2.4 + 2.8: valid SMS request
+  it("returns { valid: true } for a fully valid SMS request", () => {
+    const result = validate({ type: "sms", to: "+15551234567", message: "Hello, world!" });
+    expect(result).toEqual({ valid: true });
+  });
+
+  // valid email request with shouldFail explicitly set
+  it("returns { valid: true } for a valid email request with shouldFail: false", () => {
+    const result = validate({ type: "email", to: "user@example.com", message: "Hello!", shouldFail: false });
+    expect(result).toEqual({ valid: true });
+  });
+
+  it("returns { valid: true } for a valid SMS request with shouldFail: true", () => {
+    const result = validate({ type: "sms", to: "+15551234567", message: "Hello!", shouldFail: true });
+    expect(result).toEqual({ valid: true });
+  });
+});
